@@ -8,7 +8,7 @@ This document defines how an Agent Harness binds to a Memory System. The binding
 
 The binding is expressed as **client-side configuration** held by the harness. In deployments requiring server-side authorization (revocation, space grants, import mappings), a **token** authenticates the accountable user and carries their authorized scopes. The memory system enforces authorization against a per-subject index.
 
-Profiles (SPEC.md Part 6) determine which binding capabilities are required.
+Profiles determine which binding capabilities are required. Minimal and Audit are SPEC.md Part 6's; Shared-Memory is RUNTIME.md Part 7's shared memory profile; Access-Controlled is defined here (2.3) and is not yet named in either document.
 
 ## Example
 
@@ -82,6 +82,7 @@ Profiles (SPEC.md Part 6) determine which binding capabilities are required.
 | **Client configuration** | The harness-local config file describing subjects, spaces, actors, accountable, consent_default. |
 | **Subject index** | Server-side per-subject authorization state (revocation, grants, mappings). Required only in secure mode. |
 | **Secure mode** | Memory system verifies token, checks subject index, enforces token scope. Required by Access-Controlled profile. |
+| **Authenticated mode** | Memory system verifies the token and takes identity from it, but does not enforce per-space grants. Compatible with Minimal and Audit. |
 | **Insecure mode** | Memory system accepts assertions without token verification or subject index. Compatible with Minimal, Audit, Shared-Memory (endpoint form). |
 
 ### 1.2 Client Configuration
@@ -143,7 +144,9 @@ The memory system trusts tokens from configured issuers. It does not derive or s
 
 ### 1.4 Memory System Responsibilities
 
-The memory system operates in one of two modes:
+The memory system operates in one of three modes and declares which in its capability declaration (RUNTIME.md 4.7), as `"binding": { "mode": "insecure" | "authenticated" | "secure", "issuers": [...] }`, so a harness can refuse to bind to a weaker mode than it was configured for.
+
+Two cases are easy to mistake for secure mode. A system that checks who is calling but keeps every space in one store that any authenticated caller can reach is authenticated, not secure. An in-process caller that passes identity as an argument is insecure mode, whatever the store behind it enforces: nothing verified the argument.
 
 #### Insecure Mode
 - Accepts `remember`/`recall`/`forget` per RUNTIME.md Part 4.
@@ -152,6 +155,12 @@ The memory system operates in one of two modes:
 - `provenance` written from assertion `subject` + `provenance_hint` per RUNTIME.md 3.3.
 - `scope` derived from asserted space per RUNTIME.md 1.2 (U-11).
 - Compatible with Minimal, Audit, Shared-Memory (endpoint-per-space).
+
+#### Authenticated Mode
+- Steps 1, 2 and 4 of secure mode: the token is verified, revocation is checked, and token `scope` is enforced.
+- No space grants: steps 3 and 5 are not run, and the asserted space is trusted as in insecure mode.
+- `provenance` is written from the token (`sub`, and `act` where present), not from the assertion.
+- Compatible with Minimal and Audit. It MUST NOT be declared as secure and does not satisfy Access-Controlled.
 
 #### Secure Mode
 Required by Access-Controlled profile and Shared-Memory functions form.
@@ -251,12 +260,12 @@ Each profile declares binding requirements. A memory system declares supported p
 
 **Requires:**
 - Client config with `accountable` (must be in `subjects`).
-- Token with `sub` = accountable human.
+- In authenticated or secure mode, a token with `sub` = accountable human. In insecure mode no token is verified, and the assertion's `subject` stands in for it.
 - Server rejects unattributable writes (writes with no human in `provenance`).
 - Administration events recorded per Part 1.4 (subject index not required; events keyed by `sub`).
 - `provenance_hint` accepted when token `scope` includes it.
 
-**Mode:** Works in insecure or secure mode. In insecure mode, the local user is the accountable human; the harness enforces `accountable` locally.
+**Mode:** Works in any mode. In insecure mode, the local user is the accountable human and the harness enforces `accountable` locally; the attribution is then only as good as the harness, and an export SHOULD NOT present it as verified.
 
 ### 2.3 Access-Controlled Profile
 
@@ -324,7 +333,8 @@ Stateless single-request client. Reads client config + token from file/env. Send
 |---|---|---|---|---|
 | Client config with `accountable` | — | Required | — | — |
 | Client config with `spaces` + `default` | — | — | Required | Required |
-| Token with `sub` = accountable | — | Required | Required | Required |
+| Token with `sub` = accountable | — | Required (authenticated or secure mode) | Required | Required |
+| Mode declared in the capability declaration | — | Required | Required | Required |
 | Token `scope` includes `session` | — | — | Required | Required |
 | Secure mode (token verify + subject index) | — | — | Required | Required |
 | Subject index `grants` enforced | — | — | Required | Required |

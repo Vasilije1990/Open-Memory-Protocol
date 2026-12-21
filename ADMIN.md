@@ -73,7 +73,8 @@ Profiles (SPEC.md Part 6) determine which binding capabilities are required.
 | **Actor** | The principal performing a write: the authenticated caller (`kind: agent`, `human`, or `system` per RUNTIME.md 3.3). In secure mode an agent actor is a principal the memory system knows, not a name in a config file: it has an owner (a human subject), its own grants and its own credentials (1.4). |
 | **Credential** | One enrolled instance of an actor: one machine, one install. It is what a token is issued against, and it can be revoked without touching the actor or its owner. |
 | **Accountable** | The human responsible for memories written through this binding. Must be one of `subjects`. Required by Audit profile. |
-| **Space** | The unit access is granted on: `agent:…`, `user:…`, `team:…`, `org:…` (RUNTIME.md 5.1). |
+| **Space** | The unit access is granted on: `agent:…`, `user:…`, `team:…`, `org:…` (RUNTIME.md 5.1). A space exists only once it has been created (1.4); its creator is its **owner** and holds all four permissions (RUNTIME.md 3.4). |
+| **Group** | A named set of subjects (`role:…`) that a grant can name in place of one subject. Optional; a system without groups grants to subjects one at a time. |
 | **Permission** | One of `read`, `write`, `forget`, `share` (RUNTIME.md 3.4). `write` includes `read`. |
 | **Model-selectable space** | A granted space the model may choose among. The harness validates the choice; the memory system enforces it in secure mode. |
 | **Token** | A signed credential (JWT recommended) authenticating the accountable subject and, in secure mode, naming the actor and the credential it was issued against. Carries `sub`, `scope`, `exp`, `iss`, and in secure mode `act` and `jti`. |
@@ -158,7 +159,7 @@ Required by Access-Controlled profile and Shared-Memory functions form.
 For each request:
 1. **Verify token** — signature, `exp`, trusted `iss`. Extract `sub`, `act`, `jti`, `scope`.
 2. **Check subject index** — if `sub`, the actor in `act` or the credential in `jti` has `revoked_at`, reject (`forbidden`). An actor whose owner is revoked is revoked with it.
-3. **Check space grant** — `sub` must have grant for asserted space with required permission (`write` for `remember`, `read` for `recall`, `forget` for `forget`). If no space asserted, use the subject's `default_space` from the subject index. Reject if missing or insufficient (`forbidden`). Where the actor is an agent, the permission must also be in the actor's own grants: an agent's effective permission on a space is what both it and its owner hold, so an agent can be given less than its human and never more. A system that keeps no per-actor grants treats the actor's as its owner's and says so in its capability declaration.
+3. **Check space grant** — `sub` must have grant for asserted space with required permission (`write` for `remember`, `read` for `recall`, `forget` for `forget`). If no space asserted, use the subject's `default_space` from the subject index. Reject if missing or insufficient (`forbidden`). A space the memory system does not hold is rejected the same way: a runtime call never creates a space, so a write that names an unknown or mistyped space cannot land in a fresh private one. Where the actor is an agent, the permission must also be in the actor's own grants: an agent's effective permission on a space is what both it and its owner hold, so an agent can be given less than its human and never more. A system that keeps no per-actor grants treats the actor's as its owner's and says so in its capability declaration.
 4. **Enforce token scope** — assertion may only contain fields permitted by `scope`:
    - `session` → `subject` allowed, and it MUST equal the token's `sub`. A subject the token does not name is rejected (`forbidden`), not dropped: grants are checked against `sub`, so a harness serving two people presents each person's own token.
    - `provenance_hint` → `provenance_hint` allowed
@@ -218,8 +219,10 @@ These mutate the subject index, except `describe_binding` and `list_admin_events
 
 | Function | Permission | Description |
 |---|---|---|
-| `grant({ subject, space, permissions })` | `share` on space | Add/widen grant. Raises grant list version. |
-| `revoke({ subject, space, permissions })` | `share` on space | Remove permissions. Raises version. |
+| `create_space({ space })` | `admin`; any subject for its own `user:` space; an actor's owner for its `agent:` space | Create a space. The caller becomes its owner. |
+| `grant({ principal, space, permissions })` | `share` on space | Add/widen grant. `principal` is a subject, an actor or a group. Raises grant list version. |
+| `revoke({ principal, space, permissions })` | `share` on space | Remove permissions. Raises version. |
+| `add_member({ group, subject })` / `remove_member({ group, subject })` | `admin` | Change who a group grant reaches. Raises the grant list version of every space the group is granted on, since the set of readers changed. |
 | `enroll({ actor, label })` | The actor's owner | Create the actor if new and issue one credential for this machine. |
 | `list_credentials({ actor })` / `revoke_credential({ credential })` | The actor's owner, or `admin` | See and revoke single credentials. Revoking one leaves the actor's other machines working. |
 | `map_principal({ external: { origin, id }, local })` | `admin` | Record import mapping. |
@@ -232,6 +235,7 @@ These mutate the subject index, except `describe_binding` and `list_admin_events
 - `admin` MUST NOT be granted to `kind: agent`.
 - A token whose `act` is an agent cannot call `enroll`, `list_credentials` or `revoke_credential`, its own credential included: a stolen agent credential must not be able to mint or hide others.
 - A person always holds `forget` on their own `user:` space; `revoke` removing it is rejected.
+- A holder of `share` who is not the owner cannot revoke the owner, and a `revoke` that would leave a space with no holder of `share` is rejected. Otherwise one re-shared grant is enough to lock a space's creator out of it.
 
 ---
 

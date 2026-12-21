@@ -24,7 +24,8 @@ Profiles determine which binding capabilities are required. Minimal and Audit ar
   },
   "actors": ["agent:acme-code"],
   "accountable": "user:jordan",
-  "consent_default": "implicit"
+  "consent_default": "implicit",
+  "capture": { "enabled": true, "tools_deny": ["Read"], "paths_deny": ["**/.env", "**/secrets/**"], "redact": true }
 }
 ```
 
@@ -100,7 +101,8 @@ In secure mode the configuration is not the authority. Grants, the default space
   },
   "actors": ["agent:acme-code"],
   "accountable": "user:jordan",
-  "consent_default": "implicit"
+  "consent_default": "implicit",
+  "capture": { "enabled": true, "tools_deny": ["Read"], "paths_deny": ["**/.env", "**/secrets/**"], "redact": true }
 }
 ```
 
@@ -110,9 +112,16 @@ In secure mode the configuration is not the authority. Grants, the default space
 | `spaces` | Yes* | Map of space ID → `{ permissions: [], default?: boolean, model_selectable?: boolean }`. At least one with `default: true` required for Access-Controlled. In secure mode a copy of the subject index, not a grant. |
 | `actors` | No | Principals that may appear as `authored` in provenance. Default: the authenticated principal. In secure mode this is a label for the harness only: `authored` is written from the token's `act`, never from this list. |
 | `accountable` | Audit only | Human responsible for memories. Must be in `subjects`. |
-| `consent_default` | No | `explicit`, `implicit`, `terms`, or `none`. Applied when no user action or assertion sets consent. |
+| `consent_default` | No | `explicit`, `implicit`, `terms`, or `none` (RUNTIME.md 1.1). Applied when no user action or assertion sets consent. |
+| `capture` | No | What the harness saves without being asked (`observe`, RUNTIME.md 4.6, and any other automatic save): `{ enabled, tools_allow?, tools_deny?, paths_deny?, redact? }`. |
 
 \* Required by profiles as specified in Part 2.
+
+**Capture is not consent.** `consent_default` labels a memory that was kept; `capture` decides whether anything is sent at all. It is the user's switch, held on their machine, and it works before the memory system is involved:
+- `enabled: false` stops `observe` and every other automatic save. A `remember` the user or the agent asks for is not capture and is not affected.
+- `tools_allow` / `tools_deny` name the tool calls whose inputs and outputs may be captured; `paths_deny` names files whose content never is.
+- `redact: true` removes credentials and other secrets from captured content before it leaves the harness. The memory system's own `risk` assessment (RUNTIME.md 1.1) comes after ingest and is not a substitute.
+- A harness that captures automatically MUST offer the switch and SHOULD tell the user, once, what is captured and where it goes.
 
 **Derivation at runtime:** The harness builds the session assertion from this config:
 - `subject` → from `subjects` (user selection or active session)

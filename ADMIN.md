@@ -177,6 +177,19 @@ For each request:
 5. **Enforce model-selectable** — if the assertion says `space_chosen_by: model`, the space must be in the subject's `model_selectable_spaces`. An assertion that names a space and omits `space_chosen_by` is treated as model-chosen. The harness enforces the same rule first, from its copy.
 6. **Process per RUNTIME.md Part 4** — write memory, build `provenance` from assertion, derive `scope`.
 
+**Permission per call.** Step 3 applies to every call of RUNTIME.md Part 4, not only the three named there:
+
+| Call | Needs |
+|---|---|
+| `remember` | `write` on the asserted space, or on `default_space` when none is asserted. |
+| `recall` | `read` on every space searched. The assertion's single `space` does not bound a read: the request's `spaces` does, and when it is absent the search covers every space the subject, and the actor where it is an agent, can read. A named space the caller cannot read is `forbidden` for the whole call, so a result set never silently covers less than was asked for. |
+| `lookup` | `read` on a space that serves the memory; otherwise `not_found` (RUNTIME.md 4.3). |
+| `forget` | `forget`, per space (RUNTIME.md 4.4). |
+| `observe` | As `remember`: `write` on the session's space. |
+| `decorate` | As `recall`, and never more than `recall` would return for the same token (RUNTIME.md 4.6). |
+
+**Queued writes.** Authorization is decided once, when the request is accepted. Work the system finishes later (`queued`, RUNTIME.md 4.1) runs under that decision: a `revoke` between acceptance and completion does not undo the write, and the deferred work MUST NOT run with wider rights than the accepted request had, for example as the space's owner or as a service identity that can reach other spaces.
+
 #### Subject Index (Secure Mode Only)
 
 Per-subject record held by the memory system:
@@ -309,7 +322,7 @@ A process between harness and memory system (eg. local MCP server). Harness conf
 - Strips harness-owned fields from model-originated calls.
 - Attaches assertion to `observe`/`decorate` calls.
 - Compares capabilities at startup (RUNTIME.md 4.7).
-- Handles `suspended`/`revoked` → session teardown.
+- Handles a revoked subject, actor or credential as 3.5 says.
 
 Harness duties: pass session subject, never expose envelope to model, do not launder.
 
@@ -324,6 +337,17 @@ One endpoint fronting N memory systems, each with its own token and subject inde
 ### 3.4 CLI Skill
 
 Stateless single-request client. Reads client config + token from file/env. Sends assertion + token with each call. No session handle. Suitable for automation, scripts, and debug.
+
+### 3.5 Credential Failure and Replay
+
+What a harness or wrapper does when the memory system stops accepting its token. The rule behind all four: who `authored` a memory must never change without the user knowing.
+
+1. **Expired token.** Obtain a new one and retry. Nothing else changes.
+2. **Revoked credential.** Stop sending under it. The harness MAY call `enroll` once for the same actor; a second refusal ends the session's writes.
+3. **Revoked actor or subject.** Tear the session down. No retry.
+4. **No silent fallback.** A harness MUST NOT continue under a different principal's token (for example the human's own, when the agent's is refused) without telling the user first: the fallback records the human as the author of what the agent wrote.
+
+**Replay.** A harness that queues writes while offline replays them under the actor that captured them, and the memory system authorizes each at the time it is sent, not the time it was captured. If that actor can no longer write, the queued writes are dropped and reported to the user; they are not resent under another principal.
 
 ---
 

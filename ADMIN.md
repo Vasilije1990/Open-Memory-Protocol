@@ -101,7 +101,7 @@ In secure mode the configuration is not the authority. Grants, the default space
 
 | Field | Required | Description |
 |---|---|---|
-| `subjects` | Yes* | Array of human principals the harness may assert. At least one required for Audit/Access-Controlled. |
+| `subjects` | Yes* | Array of human principals the harness may assert. At least one required for Audit/Access-Controlled. In authenticated and secure mode the harness holds one token per subject it asserts (1.3). |
 | `spaces` | Yes* | Map of space ID → `{ permissions: [], default?: boolean, model_selectable?: boolean }`. At least one with `default: true` required for Access-Controlled. In secure mode a copy of the subject index, not a grant. |
 | `actors` | No | Principals that may appear as `authored` in provenance. Default: the authenticated principal. |
 | `accountable` | Audit only | Human responsible for memories. Must be in `subjects`. |
@@ -155,7 +155,7 @@ For each request:
 2. **Check subject index** — if `sub` has `revoked_at`, reject (`forbidden`).
 3. **Check space grant** — `sub` must have grant for asserted space with required permission (`write` for `remember`, `read` for `recall`, `forget` for `forget`). If no space asserted, use the subject's `default_space` from the subject index. Reject if missing or insufficient (`forbidden`).
 4. **Enforce token scope** — assertion may only contain fields permitted by `scope`:
-   - `session` → `subject` allowed
+   - `session` → `subject` allowed, and it MUST equal the token's `sub`. A subject the token does not name is rejected (`forbidden`), not dropped: grants are checked against `sub`, so a harness serving two people presents each person's own token.
    - `provenance_hint` → `provenance_hint` allowed
    - `consent` → `consent` allowed
    Fields not in scope are dropped and named in `receipt.ignored`.
@@ -276,7 +276,7 @@ Harness duties: pass session subject, never expose envelope to model, do not lau
 
 One endpoint fronting N memory systems, each with its own token and subject index. Gateway:
 - Holds one token per downstream store.
-- Presents per-store assertion (cannot assert subject not in that store's token).
+- Presents per-store assertion (cannot assert a subject other than that store's token `sub`).
 - Enforces `model_selectable` per downstream binding.
 - Does not widen access (RUNTIME.md 6.4, U-11).
 

@@ -32,6 +32,8 @@ Profiles (SPEC.md Part 6) determine which binding capabilities are required.
 // Token (Part 1.3) — issued by IdP after per-session proof
 {
   "sub": "user:jordan",
+  "act": { "sub": "agent:acme-code" },
+  "jti": "cred:7c1e",
   "scope": "session provenance_hint consent",
   "exp": 1709856000,
   "iss": "idp:acme"
@@ -68,12 +70,13 @@ Profiles (SPEC.md Part 6) determine which binding capabilities are required.
 | Term | Meaning |
 |---|---|
 | **Subject** | The human a session is for. The only human a harness may hint into `provenance`. Distinct from the actor. |
-| **Actor** | The principal performing a write: the authenticated caller (`kind: agent`, `human`, or `system` per RUNTIME.md 3.3). |
+| **Actor** | The principal performing a write: the authenticated caller (`kind: agent`, `human`, or `system` per RUNTIME.md 3.3). In secure mode an agent actor is a principal the memory system knows, not a name in a config file: it has an owner (a human subject), its own grants and its own credentials (1.4). |
+| **Credential** | One enrolled instance of an actor: one machine, one install. It is what a token is issued against, and it can be revoked without touching the actor or its owner. |
 | **Accountable** | The human responsible for memories written through this binding. Must be one of `subjects`. Required by Audit profile. |
 | **Space** | The unit access is granted on: `agent:…`, `user:…`, `team:…`, `org:…` (RUNTIME.md 5.1). |
 | **Permission** | One of `read`, `write`, `forget`, `share` (RUNTIME.md 3.4). `write` includes `read`. |
 | **Model-selectable space** | A granted space the model may choose among. The harness validates the choice; the memory system enforces it in secure mode. |
-| **Token** | A signed credential (JWT recommended) authenticating the accountable subject. Carries `sub`, `scope`, `exp`, `iss`. |
+| **Token** | A signed credential (JWT recommended) authenticating the accountable subject and, in secure mode, naming the actor and the credential it was issued against. Carries `sub`, `scope`, `exp`, `iss`, and in secure mode `act` and `jti`. |
 | **Scope (token)** | The assertion fields the token holder may set: `session` (subject), `provenance_hint`, `consent`. |
 | **Client configuration** | The harness-local config file describing subjects, spaces, actors, accountable, consent_default. |
 | **Subject index** | Server-side per-subject authorization state (revocation, grants, mappings). Required only in secure mode. |
@@ -103,7 +106,7 @@ In secure mode the configuration is not the authority. Grants, the default space
 |---|---|---|
 | `subjects` | Yes* | Array of human principals the harness may assert. At least one required for Audit/Access-Controlled. In authenticated and secure mode the harness holds one token per subject it asserts (1.3). |
 | `spaces` | Yes* | Map of space ID → `{ permissions: [], default?: boolean, model_selectable?: boolean }`. At least one with `default: true` required for Access-Controlled. In secure mode a copy of the subject index, not a grant. |
-| `actors` | No | Principals that may appear as `authored` in provenance. Default: the authenticated principal. |
+| `actors` | No | Principals that may appear as `authored` in provenance. Default: the authenticated principal. In secure mode this is a label for the harness only: `authored` is written from the token's `act`, never from this list. |
 | `accountable` | Audit only | Human responsible for memories. Must be in `subjects`. |
 | `consent_default` | No | `explicit`, `implicit`, `terms`, or `none`. Applied when no user action or assertion sets consent. |
 
@@ -126,11 +129,13 @@ In secure mode, the harness presents a token with each request (or obtains a ses
 | `scope` | Yes | Space-separated: `session` (assert subject), `provenance_hint`, `consent`. |
 | `exp` | Yes | Expiry timestamp (UTC seconds). |
 | `iss` | Yes | Issuer identifier (e.g., `idp:acme`, `local` for self-signed dev tokens). |
+| `act` | Secure mode | `{ "sub": "agent:acme-code" }`: the actor, on every acquisition path. `authored` is written from this claim and from nothing else; without it the author is unknown. |
+| `jti` | Secure mode | The credential the token was issued against (e.g., `cred:7c1e`), so that one machine can be revoked alone. |
 | `harness` | No | Harness identifier for logging (e.g., `harness:acme-code`). |
 
 **Token acquisition:**
 - **Insecure mode / local:** Self-signed token with `iss: local`, `scope: session`, long expiry. No IdP.
-- **Declared:** Admin issues token for a subject without per-session proof. `scope` per admin policy.
+- **Declared:** Admin issues token for a subject and an enrolled actor credential without per-session proof. `scope` per admin policy.
 - **Attested:** IdP performs token exchange (RFC 8693) — human's token as subject token, harness credential as actor token. Resulting `act` claim becomes the actor. `scope` includes `provenance_hint` and `consent`.
 
 The memory system trusts tokens from configured issuers. It does not derive or store `assurance`; the token `scope` expresses what the issuer verified.
@@ -151,9 +156,9 @@ The memory system operates in one of two modes:
 Required by Access-Controlled profile and Shared-Memory functions form.
 
 For each request:
-1. **Verify token** — signature, `exp`, trusted `iss`. Extract `sub`, `scope`.
-2. **Check subject index** — if `sub` has `revoked_at`, reject (`forbidden`).
-3. **Check space grant** — `sub` must have grant for asserted space with required permission (`write` for `remember`, `read` for `recall`, `forget` for `forget`). If no space asserted, use the subject's `default_space` from the subject index. Reject if missing or insufficient (`forbidden`).
+1. **Verify token** — signature, `exp`, trusted `iss`. Extract `sub`, `act`, `jti`, `scope`.
+2. **Check subject index** — if `sub`, the actor in `act` or the credential in `jti` has `revoked_at`, reject (`forbidden`). An actor whose owner is revoked is revoked with it.
+3. **Check space grant** — `sub` must have grant for asserted space with required permission (`write` for `remember`, `read` for `recall`, `forget` for `forget`). If no space asserted, use the subject's `default_space` from the subject index. Reject if missing or insufficient (`forbidden`). Where the actor is an agent, the permission must also be in the actor's own grants: an agent's effective permission on a space is what both it and its owner hold, so an agent can be given less than its human and never more. A system that keeps no per-actor grants treats the actor's as its owner's and says so in its capability declaration.
 4. **Enforce token scope** — assertion may only contain fields permitted by `scope`:
    - `session` → `subject` allowed, and it MUST equal the token's `sub`. A subject the token does not name is rejected (`forbidden`), not dropped: grants are checked against `sub`, so a harness serving two people presents each person's own token.
    - `provenance_hint` → `provenance_hint` allowed
@@ -187,6 +192,26 @@ Per-subject record held by the memory system:
 | `model_selectable_spaces` | Subset of granted spaces the model may choose. |
 | `mappings` | External principal → local principal for imports (Part 2.4). |
 
+Per-actor record, held beside it:
+
+```json
+{
+  "actor": "agent:acme-code",
+  "owner": "user:jordan",
+  "revoked_at": null,
+  "grants": { "team:platform": ["read", "write"] },
+  "credentials": [
+    { "id": "cred:7c1e", "label": "jordan-laptop", "issued_at": "2026-12-01T09:00:00Z", "last_used_at": "2026-12-20T16:12:00Z", "revoked_at": null }
+  ]
+}
+```
+
+| Field | Description |
+|---|---|
+| `owner` | The human subject the actor acts for and is capped by. Fixed at enrolment. |
+| `grants` | The actor's own grants. Effective permission is the intersection with the owner's (step 3). |
+| `credentials` | One entry per enrolled machine or install. A system MAY cap how many an actor holds; at the cap `enroll` is refused, and no existing credential is evicted to make room. |
+
 #### Administration Functions (Secure Mode)
 
 These mutate the subject index, except `describe_binding` and `list_admin_events`, which read it. They are **not** agent tools (RUNTIME.md 1.4, ADMIN.md 1.1). Identity is the authenticated administrator.
@@ -195,6 +220,8 @@ These mutate the subject index, except `describe_binding` and `list_admin_events
 |---|---|---|
 | `grant({ subject, space, permissions })` | `share` on space | Add/widen grant. Raises grant list version. |
 | `revoke({ subject, space, permissions })` | `share` on space | Remove permissions. Raises version. |
+| `enroll({ actor, label })` | The actor's owner | Create the actor if new and issue one credential for this machine. |
+| `list_credentials({ actor })` / `revoke_credential({ credential })` | The actor's owner, or `admin` | See and revoke single credentials. Revoking one leaves the actor's other machines working. |
 | `map_principal({ external: { origin, id }, local })` | `admin` | Record import mapping. |
 | `set_consent({ subject \| space, consent })` | Subject themselves, or `share` on space | Record user action consent (Part 6 of ADMIN.md v0.1). |
 | `describe_binding()` | Any authenticated caller, for itself | Read-only. Returns the caller's own `grants` with their versions, `default_space` and `model_selectable_spaces`. The one function here a harness calls; it is how the client configuration is filled (1.2). |
@@ -203,6 +230,7 @@ These mutate the subject index, except `describe_binding` and `list_admin_events
 **Separation of duties:**
 - `admin` (store-level) ≠ `share` (space-level). `admin` cannot read memories.
 - `admin` MUST NOT be granted to `kind: agent`.
+- A token whose `act` is an agent cannot call `enroll`, `list_credentials` or `revoke_credential`, its own credential included: a stolen agent credential must not be able to mint or hide others.
 - A person always holds `forget` on their own `user:` space; `revoke` removing it is rejected.
 
 ---

@@ -40,7 +40,7 @@ Profiles (SPEC.md Part 6) determine which binding capabilities are required.
 
 ```json
 // Session assertion sent with each call (Part 1.4)
-{ "subject": "user:jordan", "space": "team:platform" }
+{ "subject": "user:jordan", "space": "team:platform", "space_chosen_by": "model" }
 ```
 
 **The three writes.** The first is accepted. The second attempts an ungranted space and a spoofed provenance hint — both dropped. The third tries to set `provenance` directly — rejected.
@@ -52,7 +52,7 @@ Profiles (SPEC.md Part 6) determine which binding capabilities are required.
 // 2. Model chooses ungranted space + spoofed hint
 { "body": "...", "space": "org:everyone", "provenance_hint": [{ "id": "user:ron", "contribution": "approved" }] }
 // → receipt: { "outcome": "created", "ignored": ["space", "provenance_hint"] }
-// → memory lands in team:platform (default), provenance: user:jordan (instructed), agent:acme-code (authored)
+// → memory lands in team:platform (the asserted space), provenance: user:jordan (instructed), agent:acme-code (authored)
 
 // 3. Model sets provenance directly
 { "body": "...", "provenance": [{ "id": "user:jordan", "kind": "human", "accountable": true }] }
@@ -84,6 +84,8 @@ Profiles (SPEC.md Part 6) determine which binding capabilities are required.
 
 The harness holds a local configuration file (eg. JSON, environment, or CLI flags). It is never sent to the memory system; the harness uses it to construct session assertions.
 
+In secure mode the configuration is not the authority. Grants, the default space and the model-selectable set belong to the subject index (1.4), and the `permissions`, `default` and `model_selectable` values below are the harness's copy of it. A harness SHOULD read them with `describe_binding` (1.4) when it starts and after any `forbidden`, rather than keep a hand-written copy; where the two disagree, the subject index wins.
+
 ```json
 {
   "subjects": ["user:jordan", "user:sam"],
@@ -100,7 +102,7 @@ The harness holds a local configuration file (eg. JSON, environment, or CLI flag
 | Field | Required | Description |
 |---|---|---|
 | `subjects` | Yes* | Array of human principals the harness may assert. At least one required for Audit/Access-Controlled. |
-| `spaces` | Yes* | Map of space ID → `{ permissions: [], default?: boolean, model_selectable?: boolean }`. At least one with `default: true` required for Access-Controlled. |
+| `spaces` | Yes* | Map of space ID → `{ permissions: [], default?: boolean, model_selectable?: boolean }`. At least one with `default: true` required for Access-Controlled. In secure mode a copy of the subject index, not a grant. |
 | `actors` | No | Principals that may appear as `authored` in provenance. Default: the authenticated principal. |
 | `accountable` | Audit only | Human responsible for memories. Must be in `subjects`. |
 | `consent_default` | No | `explicit`, `implicit`, `terms`, or `none`. Applied when no user action or assertion sets consent. |
@@ -110,6 +112,7 @@ The harness holds a local configuration file (eg. JSON, environment, or CLI flag
 **Derivation at runtime:** The harness builds the session assertion from this config:
 - `subject` → from `subjects` (user selection or active session)
 - `space` → from `spaces` (model choice among `model_selectable`, or default)
+- `space_chosen_by` → `model` when the model picked the space, `harness` when the harness or the user did. The memory system cannot tell the two apart from the space alone, so the harness says which.
 - `actor` → from `actors` (defaults to authenticated principal)
 - `consent` → from `consent_default` unless overridden by user action
 
@@ -150,13 +153,13 @@ Required by Access-Controlled profile and Shared-Memory functions form.
 For each request:
 1. **Verify token** — signature, `exp`, trusted `iss`. Extract `sub`, `scope`.
 2. **Check subject index** — if `sub` has `revoked_at`, reject (`forbidden`).
-3. **Check space grant** — `sub` must have grant for asserted space with required permission (`write` for `remember`, `read` for `recall`, `forget` for `forget`). If no space asserted, use default space from client config (harness sends it). Reject if missing or insufficient (`forbidden`).
+3. **Check space grant** — `sub` must have grant for asserted space with required permission (`write` for `remember`, `read` for `recall`, `forget` for `forget`). If no space asserted, use the subject's `default_space` from the subject index. Reject if missing or insufficient (`forbidden`).
 4. **Enforce token scope** — assertion may only contain fields permitted by `scope`:
    - `session` → `subject` allowed
    - `provenance_hint` → `provenance_hint` allowed
    - `consent` → `consent` allowed
    Fields not in scope are dropped and named in `receipt.ignored`.
-5. **Enforce model-selectable** — if assertion `space` is model-chosen, it must be in the space's `model_selectable: true` set (from client config, harness enforces; memory system re-validates in secure mode).
+5. **Enforce model-selectable** — if the assertion says `space_chosen_by: model`, the space must be in the subject's `model_selectable_spaces`. An assertion that names a space and omits `space_chosen_by` is treated as model-chosen. The harness enforces the same rule first, from its copy.
 6. **Process per RUNTIME.md Part 4** — write memory, build `provenance` from assertion, derive `scope`.
 
 #### Subject Index (Secure Mode Only)
@@ -170,6 +173,7 @@ Per-subject record held by the memory system:
     "user:jordan": ["read", "write", "forget"],
     "team:platform": ["read", "write"]
   },
+  "default_space": "user:jordan",
   "model_selectable_spaces": ["team:platform"],
   "mappings": { "ext:user123": "user:jordan" }
 }
@@ -179,12 +183,13 @@ Per-subject record held by the memory system:
 |---|---|
 | `revoked_at` | Timestamp if revoked. Null = active. |
 | `grants` | Space → permissions. Versioned per RUNTIME.md 5.2 (version incremented on grant/revoke). |
+| `default_space` | The space a write lands in when the assertion names none. Must be a space the subject can write. |
 | `model_selectable_spaces` | Subset of granted spaces the model may choose. |
 | `mappings` | External principal → local principal for imports (Part 2.4). |
 
 #### Administration Functions (Secure Mode)
 
-These mutate the subject index. They are **not** agent tools (RUNTIME.md 1.4, ADMIN.md 1.1). Identity is the authenticated administrator.
+These mutate the subject index, except `describe_binding` and `list_admin_events`, which read it. They are **not** agent tools (RUNTIME.md 1.4, ADMIN.md 1.1). Identity is the authenticated administrator.
 
 | Function | Permission | Description |
 |---|---|---|
@@ -192,6 +197,7 @@ These mutate the subject index. They are **not** agent tools (RUNTIME.md 1.4, AD
 | `revoke({ subject, space, permissions })` | `share` on space | Remove permissions. Raises version. |
 | `map_principal({ external: { origin, id }, local })` | `admin` | Record import mapping. |
 | `set_consent({ subject \| space, consent })` | Subject themselves, or `share` on space | Record user action consent (Part 6 of ADMIN.md v0.1). |
+| `describe_binding()` | Any authenticated caller, for itself | Read-only. Returns the caller's own `grants` with their versions, `default_space` and `model_selectable_spaces`. The one function here a harness calls; it is how the client configuration is filled (1.2). |
 | `list_admin_events({ subject?, since?, kind? })` | `admin` | Audit log: grant changes, revocations, assertion rejections, field drops, consent conflicts. |
 
 **Separation of duties:**
@@ -223,11 +229,11 @@ Each profile declares binding requirements. A memory system declares supported p
 ### 2.3 Access-Controlled Profile
 
 **Requires:**
-- Client config with `spaces` (at least one `default: true`).
+- A `default_space` for the subject in the subject index, mirrored in the client config's `spaces` (one `default: true`).
 - Token with `scope` including `session`.
 - **Secure mode** — server enforces space grants from subject index.
 - `scope` on every memory derived from token `sub` + asserted space (RUNTIME.md 1.2, U-11).
-- `model_selectable` spaces enforced by harness and re-validated by server.
+- `model_selectable` spaces enforced by the harness and re-validated by the server from `space_chosen_by` (1.4 step 5).
 
 **Mode:** Incompatible with insecure mode. Requires token verification and subject index.
 

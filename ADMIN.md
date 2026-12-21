@@ -259,7 +259,21 @@ These mutate the subject index, except `describe_binding` and `list_admin_events
 | `map_principal({ external: { origin, id }, local })` | `admin` | Record import mapping. |
 | `set_consent({ subject \| space, consent })` | Subject themselves, or `share` on space | Record user action consent (Part 6 of ADMIN.md v0.1). |
 | `describe_binding()` | Any authenticated caller, for itself | Read-only. Returns the caller's own `grants` with their versions, `default_space` and `model_selectable_spaces`. The one function here a harness calls; it is how the client configuration is filled (1.2). |
-| `list_admin_events({ subject?, since?, kind? })` | `admin` | Audit log: grant changes, revocations, assertion rejections, field drops, consent conflicts. |
+| `describe_space({ space, purpose, sensitivity, egress })` | `share` on space | Record what a space is for (1.5). Raises the policy version. |
+| `deny({ principal, space })` / `allow({ principal, space })` | `share` on space | An explicit deny that overrides any grant, a group grant included (1.5). Raises the policy version. |
+| `list_pending({ space? })` | `write` on the destination | Promotions awaiting a decision (1.5). |
+| `decide({ request, decision, reason })` / `cancel({ request })` | `write` on the destination / the requester | Approve or refuse a held promotion, with a reason; withdraw one's own (1.5). |
+| `list_admin_events({ subject?, since?, kind? })` | `admin` | Audit log: grant changes, revocations, assertion rejections, field drops, consent conflicts, promotion decisions. Shape below. |
+
+**Administration events.** One shape, so that two systems' logs can be read together:
+
+```json
+{ "id": "evt:91", "at": "2026-12-20T16:12:00Z", "kind": "revoke", "by": "user:sam", "actor": null, "subject": "user:jordan", "space": "team:platform", "grant_version": 8, "request": null, "reason": null }
+```
+
+- `kind` is one of `grant`, `revoke`, `enroll`, `revoke_credential`, `member_added`, `member_removed`, `space_created`, `space_described`, `deny`, `assertion_rejected`, `field_dropped`, `consent_conflict`, `promotion_requested`, `promotion_decided`, `promotion_voided`.
+- An event MUST NOT carry memory content: no body, title or query text. It names memories by `identifier` and `rev`, so the log can be kept and shown to an `admin`, who cannot read memories.
+- A system declares how long events are kept. Events about a space or a subject are removed no earlier than the space or subject itself.
 
 **Separation of duties:**
 - `admin` (store-level) ≠ `share` (space-level). `admin` cannot read memories.
@@ -267,6 +281,24 @@ These mutate the subject index, except `describe_binding` and `list_admin_events
 - A token whose `act` is an agent cannot call `enroll`, `list_credentials` or `revoke_credential`, its own credential included: a stolen agent credential must not be able to mint or hide others.
 - A person always holds `forget` on their own `user:` space; `revoke` removing it is rejected.
 - A holder of `share` who is not the owner cannot revoke the owner, and a `revoke` that would leave a space with no holder of `share` is rejected. Otherwise one re-shared grant is enough to lock a space's creator out of it.
+
+### 1.5 Promotion (Shared-Memory, functions form)
+
+RUNTIME.md 5.3 gives `promote` a gate: a caller without `write` on the destination gets `pending_review`, and one who has it approves. It leaves open what an approval is an approval *of*. A reviewer who approved one thing must not find that something else was shared, so this section binds the approval.
+
+**A held promotion** is a record: `{ request, requester, from, to, revs, grant_version, policy_version, requested_at, expires_at }`.
+- `revs` are the exact revisions the reviewer was shown (`promote` with `dry_run`, RUNTIME.md 5.3, is the preview).
+- `grant_version` is the destination's grant list version: who would be able to read the memory once it is there.
+- `policy_version` is one counter per store that rises on every `describe_space`, `deny`, `allow` and `set_policy`.
+
+**Rules.**
+1. **An approval is void when what it covered changes.** If a covered memory has a new head in `from`, or the destination's `grant_version` or the store's `policy_version` has risen since the request, the request is void (`promotion_voided`) and must be made again. The same check runs once more when the promotion is carried out.
+2. **Two people.** The one who decides holds `write` on the destination, is not the requester, and is not the requester's owner when the requester is an agent. A principal of `kind: agent` may request and never decides.
+3. **A decision has a reason**, kept in the administration event. A request not decided by `expires_at` lapses; it is never approved by default.
+4. **Both ends are described.** Where a system uses space descriptors, a promotion needs a descriptor on `from` and on `to`, each recorded by a named human. `sensitivity` is an ordered label the system defines; `egress` says whether content of the space may be sent to a service outside the store (a hosted model that judges the promotion, for example). A promotion toward a less sensitive space, or one whose judging would need egress a space does not allow, is held for review and never automatic.
+5. **A deny reaches readers, not only the requester.** A promotion is refused when any principal who can read the destination is denied on the source: otherwise sharing into a space is a way around a deny.
+6. **What a `revoke` does.** It voids the revoked principal's undecided requests and their approvals not yet carried out. Memories already promoted stay where they are, since each space has its own head (RUNTIME.md 5.1); taking them out is `demote`. `access.promotion` (RUNTIME.md 5.2) keeps who promoted and from where, and the memory's `provenance` is not rewritten to name the promoter as author.
+7. **Some memories are not promotable.** A system MAY declare kinds it never promotes (raw session transcripts, tool traces) and refuses them with `forbidden` whatever the caller holds.
 
 ---
 
@@ -305,7 +337,8 @@ Each profile declares binding requirements. A memory system declares supported p
 **Requires:**
 - Access-Controlled requirements (for functions form).
 - Subject index with versioned `grants` and `mappings` (Part 1.4).
-- Admin functions: `grant`, `revoke`, `map_principal` (Part 1.4).
+- Admin functions: `grant`, `revoke`, `map_principal` (Part 1.4), and `promote` and `demote`, which RUNTIME.md 5.3 makes the minimum of the functions form.
+- The promotion rules of 1.5 wherever `promote` can return `pending_review`.
 - `provenance_hint` and `consent` optional per token `scope`.
 
 **Two forms:**
@@ -375,6 +408,8 @@ What a harness or wrapper does when the memory system stops accepting its token.
 | Subject index `grants` enforced | — | — | Required | Required |
 | Subject index `mappings` | — | — | — | Required |
 | Admin functions `grant`/`revoke`/`map_principal` | — | — | — | Required |
+| `promote`/`demote`, with approvals bound as 1.5 | — | — | — | Required |
+| Actor named by the token (`act`) and revocable per credential | — | — | Required | Required |
 | Unattributable writes rejected | — | Required | Required | Required |
 | `provenance_hint` accepted per token scope | — | Required | Optional | Optional |
 | Administration events recorded | — | Required | Required | Required |

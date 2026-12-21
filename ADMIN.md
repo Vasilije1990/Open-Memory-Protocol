@@ -326,6 +326,8 @@ A process between harness and memory system (eg. local MCP server). Harness conf
 
 Harness duties: pass session subject, never expose envelope to model, do not launder.
 
+**A wrapper with several callers.** A wrapper reached over a network (an MCP server on HTTP) serves more than one caller, and the list above assumes one. Such a wrapper binds identity per request: it verifies each caller's credential, presents that caller's token downstream, and never substitutes its own. Background work started by a call keeps that call's identity. A wrapper that presents one shared credential for every caller makes them one subject to the memory system, and MUST NOT claim Audit or Access-Controlled for them.
+
 ### 3.3 Gateway / Federation Layer
 
 One endpoint fronting N memory systems, each with its own token and subject index. Gateway:
